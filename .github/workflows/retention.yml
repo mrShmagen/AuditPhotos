@@ -1,0 +1,53 @@
+name: Photo retention
+on:
+  schedule:
+    - cron: '0 0 * * *'
+  workflow_dispatch:
+    inputs:
+      apply:
+        description: 'Apply deletion (false = preview only)'
+        type: boolean
+        default: false
+permissions:
+  contents: write
+concurrency:
+  group: photo-retention
+  cancel-in-progress: false
+jobs:
+  retention:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 1
+      - name: Retain 14 Moscow calendar days
+        env:
+          APPLY: ${{ github.event_name == 'schedule' || inputs.apply }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = "mrShmagen/AuditPhotos"
+          old=$(git rev-parse HEAD)
+          python3 - <<'PY'
+          import datetime, os, re, subprocess
+          from zoneinfo import ZoneInfo
+          cutoff = datetime.datetime.now(ZoneInfo("Europe/Moscow")).date() - datetime.timedelta(days=13)
+          paths = subprocess.check_output(["git","ls-files","-z"]).decode("utf-8").split("\0")
+          expired = []
+          for path in paths:
+              m = re.fullmatch(r"stores/(TEST|00П1|00П2|00П3|00ПБ|00PG|00P5|00P7)/(\d{4}-\d{2}-\d{2})/[^/]+\.jpg", path)
+              if m and datetime.date.fromisoformat(m[2]) < cutoff:
+                  expired.append(path)
+          print(f"Cutoff: {cutoff}; expired: {len(expired)}")
+          for path in expired:
+              print(path)
+              if os.environ["APPLY"] == "true":
+                  subprocess.run(["git","rm","--",path],check=True)
+          PY
+          if git diff --cached --quiet; then exit 0; fi
+          git config user.name "Pivland photo retention"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          tree=$(git write-tree)
+          new=$(git commit-tree "$tree" -m "Retain latest 14 calendar days")
+          git push --force-with-lease="refs/heads/main:$old" origin "$new:refs/heads/main"
